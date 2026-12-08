@@ -11,6 +11,37 @@ const slugify = (title) =>
   "-" +
   Date.now().toString(36);
 
+const ADMIN_REPORTER_DEFAULTS = {
+  name: "bharat first tv",
+  location: "Moradabad",
+  description:
+    "**Bharat First TV News** – देश की हर छोटी-बड़ी खबर सबसे पहले और सबसे सटीक। राजनीति, मनोरंजन, खेल, व्यापार और देश-दुनिया की ताज़ा खबरों के लिए जुड़े रहें Bharat First TV News के साथ। हमारा उद्देश्य है निष्पक्ष, विश्वसनीय और तेज़ खबरें आप तक पहुँचाना। ",
+};
+
+const getDocumentText = (node) => {
+  if (!node || typeof node !== "object") return "";
+  if (node.type === "text") return typeof node.text === "string" ? node.text : "";
+  if (node.type === "hardBreak") return "\n";
+  const children = Array.isArray(node.content) ? node.content.map(getDocumentText).join("") : "";
+  return ["paragraph", "heading", "headingSeven", "blockquote", "listItem"].includes(node.type)
+    ? `${children}\n`
+    : children;
+};
+
+const getMarkedArticleTitle = (document) => {
+  const parts = [];
+  const collect = (node) => {
+    if (!node || typeof node !== "object") return;
+    if (node.type === "text") {
+      if (node.marks?.some((mark) => mark.type === "articleTitle")) parts.push(node.text || "");
+      return;
+    }
+    if (Array.isArray(node.content)) node.content.forEach(collect);
+  };
+  collect(document);
+  return parts.join("").trim().slice(0, 120);
+};
+
 const CATEGORY_TO_HINDI = {
   Politics: "राजनीति",
   Tech: "तकनीक",
@@ -101,6 +132,7 @@ exports.createArticle = async (req, res) => {
     const {
       title,
       content,
+      contentJson,
       category,
       sections,
       excerpt,
@@ -116,8 +148,21 @@ exports.createArticle = async (req, res) => {
       status,
       homeOrder,
     } = req.body;
-    if (!title || !content || !category) {
-      return res.status(400).json({ message: "Title, content and category are required" });
+    const normalizedContentJson =
+      contentJson && typeof contentJson === "object" && contentJson.type === "doc" ? contentJson : null;
+    const articleContent = typeof content === "string" && content.trim()
+      ? content.trim()
+      : normalizedContentJson
+        ? getDocumentText(normalizedContentJson).trim()
+        : "";
+    const articleTitle =
+      getMarkedArticleTitle(normalizedContentJson) ||
+      (typeof title === "string" && title.trim()
+        ? title.trim()
+        : articleContent.split(/\r?\n/).map((line) => line.trim()).find(Boolean)?.slice(0, 120) || "Bharat First TV News");
+
+    if (!articleContent || !category) {
+      return res.status(400).json({ message: "Content and category are required" });
     }
 
     const normalizedMediaType = mediaType === "video" ? "video" : "image";
@@ -130,9 +175,10 @@ exports.createArticle = async (req, res) => {
     const articleStatus = req.user.role === "admin" && normalizedStatus === "approved" ? "approved" : normalizedStatus === "pending" ? "pending" : "draft";
 
     const article = await Article.create({
-      title,
-      slug: slugify(title),
-      content,
+      title: articleTitle,
+      slug: slugify(articleTitle),
+      content: articleContent,
+      contentJson: normalizedContentJson,
       category,
       sections: Array.isArray(sections)
         ? sections
@@ -143,13 +189,19 @@ exports.createArticle = async (req, res) => {
             }))
             .filter((section) => section.image || section.content)
         : [],
-      excerpt,
+      excerpt: typeof excerpt === "string" && excerpt.trim() ? excerpt.trim() : articleContent.slice(0, 200),
       coverImage: normalizedCoverImage,
       videoUrl: normalizedVideoUrl,
       mediaType: normalizedMediaType,
-      reporterName: reporterName || req.user.name,
-      reporterDescription: reporterDescription || "",
-      location,
+      reporterName: typeof reporterName === "string" && reporterName.trim()
+        ? reporterName.trim()
+        : req.user.role === "admin" ? ADMIN_REPORTER_DEFAULTS.name : req.user.name,
+      reporterDescription: typeof reporterDescription === "string" && reporterDescription.trim()
+        ? reporterDescription.trim()
+        : req.user.role === "admin" ? ADMIN_REPORTER_DEFAULTS.description : "",
+      location: typeof location === "string" && location.trim()
+        ? location.trim()
+        : req.user.role === "admin" ? ADMIN_REPORTER_DEFAULTS.location : "",
       tags: tags || [],
       metaDescription,
       keywords,
@@ -184,6 +236,7 @@ exports.updateArticle = async (req, res) => {
     const allowed = [
       "title",
       "content",
+      "contentJson",
       "category",
       "sections",
       "excerpt",
@@ -203,6 +256,14 @@ exports.updateArticle = async (req, res) => {
       if (req.user.role !== "admin" && adminOnlyFields.includes(f)) return;
       if (req.body[f] !== undefined) article[f] = req.body[f];
     });
+    if (req.body.contentJson !== undefined) {
+      article.contentJson =
+        req.body.contentJson && typeof req.body.contentJson === "object" && req.body.contentJson.type === "doc"
+          ? req.body.contentJson
+          : null;
+      const markedTitle = getMarkedArticleTitle(article.contentJson);
+      if (markedTitle) article.title = markedTitle;
+    }
     if (req.user.role !== "admin" && !["draft", "pending"].includes(article.status)) {
       article.status = "pending";
     }

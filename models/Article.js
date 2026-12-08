@@ -6,6 +6,7 @@ const articleSchema = new mongoose.Schema(
     slug: { type: String, required: true, unique: true },
     excerpt: { type: String, default: "" },
     content: { type: String, required: true },
+    contentJson: { type: mongoose.Schema.Types.Mixed, default: null },
     category: { type: String, required: true },
     sections: [{ image: { type: String, default: "" }, content: { type: String, default: "" } }],
     coverImage: { type: String, default: "" },
